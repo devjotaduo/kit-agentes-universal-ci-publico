@@ -155,7 +155,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # A suite no Windows leva mais de 25 minutos: com o prazo curto, a perna morre no timeout
+    # e derruba o run inteiro, mesmo com o Linux verde. O prazo é do job da matriz, das duas pernas.
+    timeout-minutes: 40
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
