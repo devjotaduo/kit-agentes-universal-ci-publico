@@ -289,6 +289,15 @@ jobs:
           conclusion=failure
           [ "$CANCELLED" = "true" ] && conclusion=cancelled
           [ "$OK" = "true" ] && conclusion=success
+          # Um run cancelado nao rebaixa um check que ja estava verde: o mesmo commit pode ter
+          # uma execucao anterior bem-sucedida, e perder o verde por um cancelamento trava o merge.
+          if [ "$conclusion" = "cancelled" ] && [[ "$CHECK" =~ ^[0-9]+$ ]]; then
+            anterior="$(gh api "repos/$SOURCE_OWNER/$SOURCE_REPO/check-runs/$CHECK" --jq .conclusion 2>/dev/null || echo "")"
+            if [ "$anterior" = "success" ]; then
+              echo "o check ja estava verde; o cancelamento nao rebaixa"
+              exit 0
+            fi
+          fi
           # Conclui o check aberto pelo "start"; se ele não abriu, cria um já concluído.
           # O head_sha só existe na criação: a atualização não muda o commit do check.
           target=(-X POST "repos/$SOURCE_OWNER/$SOURCE_REPO/check-runs" -f head_sha="$SHA")
