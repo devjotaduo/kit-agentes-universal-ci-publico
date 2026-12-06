@@ -198,7 +198,8 @@ jobs:
           git config --global user.email "ci@users.noreply.github.com"
           git config --global init.defaultBranch main
           git init -q && git add -A && git commit -q -m "ci: ${{ github.run_id }}"
-      - shell: bash
+      - name: Validar o aparelho do desafio
+        shell: bash
         run: |
           node --test desafio-concord-kit.test.mjs
   # Job extra do arquivo de customização: simulacoes.
