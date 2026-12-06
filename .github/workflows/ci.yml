@@ -1,0 +1,275 @@
+# CI do Kit Universal de agentes. Este repositório guarda só este workflow: o código testado é baixado do
+# repositório privado, no commit informado, com um token de curta duração do GitHub App kit-agentes-ci,
+# e o resultado volta para aquele commit como check run "ci-publico", publicado pelo mesmo App.
+#
+# A chave do App só existe nos jobs "start", "fetch" e "report", que não executam nada do commit. Os jobs que executam
+# o código ("test", "simulacoes" e "ai-rulez") recebem os arquivos por artefato e não referenciam nenhum segredo: um teste
+# malicioso não tem chave nem token para ler da memória do runner.
+# O artefato fica visível neste repositório público por um dia: é o mesmo subconjunto que antes era commitado aqui.
+name: ci
+run-name: ci ${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit do repositório de origem (40 caracteres hexadecimais)
+        required: true
+permissions: {}
+env:
+  SOURCE_OWNER: "jotaduo2-eng"
+  SOURCE_REPO: "kit-agentes-universal"
+  APP_ID: 5895369
+jobs:
+  # Abre o check "ci-publico" como em andamento. Não baixa nem executa o código.
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci
+    outputs:
+      check: ${{ steps.check.outputs.id }}
+    steps:
+      - name: Conferir o commit informado
+        env:
+          SHA: ${{ inputs.sha }}
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha inválido"; exit 1; }'
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          app-id: ${{ env.APP_ID }}
+          private-key: ${{ secrets.KIT_CI_PRIVATE_KEY }}
+          owner: ${{ env.SOURCE_OWNER }}
+          repositories: ${{ env.SOURCE_REPO }}
+          permission-checks: write
+      - name: Abrir o check run
+        id: check
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ inputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # Um commit tem um check "ci-publico". Quando a execução repete o commit, o check que já
+          # existe é reaproveitado em vez de criado outro: dois checks com o mesmo nome deixavam o
+          # merge travado enquanto o novo estivesse em andamento, e o veredito antigo continuava valendo.
+          # A busca pergunta ao servidor so pelos checks com esse nome: a primeira pagina da API
+          # traz os trinta mais recentes do commit, e o check que ja existia ficava de fora. Entre os
+          # que voltam, so aceita o publicado por este App: um check de outro App nao pode ser atualizado.
+          anterior="$(gh api "repos/$SOURCE_OWNER/$SOURCE_REPO/commits/$SHA/check-runs?check_name=ci-publico&filter=all&per_page=100" \
+            --jq "[.check_runs[] | select(.name == \"ci-publico\" and .app.id == $APP_ID)] | sort_by(.id) | last | .id // empty")"
+          if [[ "$anterior" =~ ^[0-9]+$ ]]; then
+            id="$anterior"
+          else
+            id="$(gh api "repos/$SOURCE_OWNER/$SOURCE_REPO/check-runs" \
+              -f name=ci-publico -f head_sha="$SHA" -f status=in_progress -f details_url="$RUN_URL" \
+              -f "output[title]=node --test (Linux) e ai-rulez" \
+              -f "output[summary]=Em andamento." --jq .id)"
+          fi
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "resposta sem id do check"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+  # Único job que lê o repositório de origem. Não executa nada do que baixa.
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci
+    steps:
+      - name: Conferir o commit informado
+        env:
+          SHA: ${{ inputs.sha }}
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha inválido"; exit 1; }'
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          app-id: ${{ env.APP_ID }}
+          private-key: ${{ secrets.KIT_CI_PRIVATE_KEY }}
+          owner: ${{ env.SOURCE_OWNER }}
+          repositories: ${{ env.SOURCE_REPO }}
+          permission-contents: read
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.SOURCE_OWNER }}/${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+          path: src
+          filter: blob:none
+          # Tudo o que o .ci-espelho.json listou, menos os segredos comuns em qualquer pasta: o artefato é público.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /template/
+            /examples/
+            /scripts/medir-uso.mjs
+            /scripts/vigia-fornecedores.mjs
+            /scripts/publish-release.mjs
+            /scripts/simular.mjs
+            /scripts/simular/
+            /install.mjs
+            /.gitignore
+            /CHANGELOG.md
+            /*.test.mjs
+            # simulacoes*.test.mjs rodam só no job "simulacoes" (isolado.sh e Concord real).
+            /simulacoes/
+            # A copia instalada da raiz: o guard (copia-instalada.test.mjs) compara template/ com ela.
+            # Os sete documentos que o instalador entrega em docs/ vem nominalmente; os internos do repo nao entram.
+            /.agent-flow/
+            /.agent-kit/
+            /.agents/
+            /.claude/
+            /.codex/
+            /.mcp.json
+            /AGENTS.md
+            /CLAUDE.md
+            /docs/agent-flow.md
+            /docs/comunicacao.md
+            /docs/concord-chamadas.md
+            /docs/governanca-de-acessos.md
+            /docs/guarda-ferramentas.md
+            /docs/orquestracao.md
+            /docs/ci-espelho-config.md
+            /fixtures/
+            /.ci-espelho.json
+            !.env*
+            !*.pem
+            !*.key
+            !*.p12
+            !id_rsa*
+      # O upload segue links: um link no commit levaria arquivos do runner, ou o .git, para o artefato público.
+      - name: Recusar link simbólico no commit
+        run: '[ -z "$(find src -path src/.git -prune -o -type l -print)" ] || { echo "link simbólico no commit"; exit 1; }'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fonte
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            src/
+            !src/.git/
+  # Executa o código do commit: nenhum segredo aqui.
+  test:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fonte
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      # O artefato não traz o .git; há ferramentas que esperam rodar dentro de um repositório.
+      # shell: bash: o mesmo comando precisa do mesmo shell em qualquer runner.
+      - shell: bash
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global init.defaultBranch main
+          git init -q && git add -A && git commit -q -m "ci: ${{ github.run_id }}"
+      - shell: bash
+        run: |
+          ls *.test.mjs > /dev/null
+      - shell: bash
+        run: |
+          rm -f simulacoes*.test.mjs desafio-*.test.mjs && node --test # o material do desafio nao vem no espelho: o caso oculto ficaria no artefato publico
+
+  # Job extra do arquivo de customização: simulacoes.
+  simulacoes:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fonte
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - shell: bash
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@users.noreply.github.com"
+          git config --global init.defaultBranch main
+          git init -q && git add -A && git commit -q -m "ci: ${{ github.run_id }}"
+      - name: Instalar o Concord fixado
+        shell: bash
+        run: |
+          versao="$(node -e 'import("./simulacoes/harness.mjs").then((h) => console.log(h.CONCORD_VERSAO))')"
+          npm install --prefix "$RUNNER_TEMP/concord" --no-audit --no-fund "@concord-ai/concord-mcp@$versao"
+          entry="$RUNNER_TEMP/concord/node_modules/@concord-ai/concord-mcp/dist/index.js"
+          test -f "$entry"
+          echo "AGENT_KIT_TEST_CONCORD_ENTRY=$entry" >> "$GITHUB_ENV"
+      - name: Rodar as simulações isoladas
+        shell: bash
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rmn true
+          bash simulacoes/isolado.sh
+  # Regras, skills e configurações dos agentes, conferidas pelo ai-rulez (versão fixa).
+  ai-rulez:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fonte
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      # Fora de um repositório git o ai-rulez não acha nada.
+      - run: git init -q
+      - run: npx -y ai-rulez@5.13.4 scan --fail-on threat
+        working-directory: template
+      - run: npx -y ai-rulez@5.13.4 validate --fail-on error
+        working-directory: template
+  # Publica o resultado no commit do repositório de origem. Este job não baixa nem executa o código testado.
+  report:
+    needs: [start, fetch, test, simulacoes, ai-rulez]
+    # Roda sempre, para o check aberto pelo "start" não ficar em andamento: cancelamento publica cancelled
+    # (que não satisfaz o check exigido) e falha em qualquer job publica failure.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci
+    steps:
+      - name: Conferir o commit informado
+        env:
+          SHA: ${{ inputs.sha }}
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha inválido"; exit 1; }'
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          app-id: ${{ env.APP_ID }}
+          private-key: ${{ secrets.KIT_CI_PRIVATE_KEY }}
+          owner: ${{ env.SOURCE_OWNER }}
+          repositories: ${{ env.SOURCE_REPO }}
+          permission-checks: write
+      - name: Publicar o check run
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ inputs.sha }}
+          OK: ${{ needs.fetch.result == 'success' && needs.test.result == 'success' && needs.simulacoes.result == 'success' && needs.ai-rulez.result == 'success' }}
+          CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          CHECK: ${{ needs.start.outputs.check }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SUMMARY: "node --test: ${{ needs.test.result }}; simulacoes: ${{ needs.simulacoes.result }}; ai-rulez: ${{ needs.ai-rulez.result }}"
+        run: |
+          conclusion=failure
+          [ "$CANCELLED" = "true" ] && conclusion=cancelled
+          [ "$OK" = "true" ] && conclusion=success
+          # Conclui o check aberto pelo "start"; se ele não abriu, cria um já concluído.
+          # O head_sha só existe na criação: a atualização não muda o commit do check.
+          target=(-X POST "repos/$SOURCE_OWNER/$SOURCE_REPO/check-runs" -f head_sha="$SHA")
+          if [[ "$CHECK" =~ ^[0-9]+$ ]]; then target=(-X PATCH "repos/$SOURCE_OWNER/$SOURCE_REPO/check-runs/$CHECK"); fi
+          # Até 3 tentativas: um erro passageiro da API deixaria o check aberto pelo "start" em andamento.
+          for try in 1 2 3; do
+            gh api "${target[@]}" \
+              -f name=ci-publico -f status=completed -f conclusion="$conclusion" \
+              -f details_url="$RUN_URL" \
+              -f "output[title]=node --test (Linux) e ai-rulez" \
+              -f "output[summary]=$SUMMARY" > /dev/null && break
+            [ "$try" = 3 ] && { echo "não foi possível concluir o check ci-publico"; exit 1; }
+            sleep 10
+          done
+          echo "ci-publico: $conclusion em $SHA"
