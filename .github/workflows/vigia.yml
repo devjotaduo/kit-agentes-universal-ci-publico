@@ -1,0 +1,107 @@
+# Vigia do CI por espelho de jotaduo2-eng/kit-agentes-universal.
+#
+# Este workflow nao testa nada: ele descobre os commits novos da origem e dispara o ci.yml do
+# espelho para cada um. O codigo testado e o do repositorio de origem; o espelho guarda so os
+# workflows e o classificador.
+#
+# A leitura da origem usa uma chave ssh so de leitura, o segredo SOURCE_DEPLOY_KEY: ela nao
+# escreve na origem e nao e a chave do App do ci.yml. O verdicto de cada commit sai dos proprios
+# runs deste espelho, e o ledger (vistos.txt e pendentes.txt) fica na branch estado.
+# Gerado por node .agent-kit/kit.mjs ci-espelho.
+name: vigia
+run-name: vigia
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+permissions:
+  actions: write
+  contents: write
+concurrency:
+  group: vigia
+  cancel-in-progress: false
+jobs:
+  vigiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE_REPO: "jotaduo2-eng/kit-agentes-universal"
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Ler o codigo do Vigia
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+      - name: Ler o estado
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        continue-on-error: true
+        id: estado
+        with:
+          ref: "refs/heads/estado"
+          path: estado
+      - name: Disparar os commits novos
+        env:
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          NOME_SEGREDO_ORIGEM: "SOURCE_DEPLOY_KEY"
+          TEM_ESTADO: ${{ steps.estado.outcome == 'success' }}
+        run: |
+          if [ -z "$SOURCE_DEPLOY_KEY" ]; then
+            echo "O espelho nao tem o segredo $NOME_SEGREDO_ORIGEM: grave a chave privada de leitura da origem no espelho antes de rodar o vigia." >&2
+            exit 1
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          (umask 077; printf '%s\n' "$SOURCE_DEPLOY_KEY" > "$work/key")
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$work/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$work/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
+          git ls-remote "git@github.com:$SOURCE_REPO.git" refs/heads/main 'refs/pull/*/head' > "$work/refs"
+          if [ "$TEM_ESTADO" != true ]; then
+            rm -rf estado && mkdir estado && git -C estado init -q -b estado
+            cut -f1 "$work/refs" | sort -u > estado/vistos.txt
+            : > estado/pendentes.txt
+            echo "Primeira volta: $(wc -l < estado/vistos.txt) commits marcados como vistos, sem teste."
+          else
+            touch estado/vistos.txt estado/pendentes.txt
+            agora="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            # O verdicto de cada commit sai dos proprios runs deste espelho: o titulo do run traz o commit.
+            gh run list --repo "$GH_REPO" --workflow ci.yml --limit 500 --json conclusion,status,displayTitle,createdAt,databaseId > "$work/runs.json"
+            node .github/scripts/vigia-veredito.mjs plano \
+              --runs "$work/runs.json" --refs "$work/refs" \
+              --vistos estado/vistos.txt --pendentes estado/pendentes.txt \
+              --plano "$work/plano.txt" --vistos-out "$work/vistos.txt" \
+              --pendentes-out "$work/pendentes-base.txt" --agora "$agora" \
+              --cooldown-horas 6 --tentativas-max 3 \
+              --cota-main 2 --cota-pr 8
+            : > "$work/despachados.txt"
+            while IFS='|' read -r sha classe decisao ref motivo tentativas; do
+              if [ "$decisao" != disparar ]; then
+                echo "$classe: $sha ($motivo)"
+                continue
+              fi
+              [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "sha invalido: $sha"; exit 1; }
+              echo "Disparando $ref $sha ($classe: $motivo)"
+              if gh workflow run ci.yml -f sha="$sha"; then
+                echo "$sha" >> "$work/despachados.txt"
+              else
+                echo "Dispatch falhou para $sha: ele fica fora do vistos.txt e volta na proxima volta."
+              fi
+            done < "$work/plano.txt"
+            node .github/scripts/vigia-veredito.mjs confere \
+              --plano "$work/plano.txt" --despachados "$work/despachados.txt" \
+              --vistos "$work/vistos.txt" --pendentes "$work/pendentes-base.txt" \
+              --vistos-out "$work/vistos-final.txt" --pendentes-out "$work/pendentes-final.txt" --agora "$agora"
+            cp "$work/vistos-final.txt" estado/vistos.txt
+            cp "$work/pendentes-final.txt" estado/pendentes.txt
+            echo "Vistos: $(wc -l < estado/vistos.txt). Pendentes: $(wc -l < estado/pendentes.txt)."
+          fi
+      - name: Guardar o estado
+        working-directory: estado
+        run: |
+          git add vistos.txt pendentes.txt
+          if git diff --cached --quiet; then
+            echo "O estado nao mudou."
+            exit 0
+          fi
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -q -m "vistos e pendentes"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" HEAD:refs/heads/estado
