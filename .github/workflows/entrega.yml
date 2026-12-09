@@ -124,6 +124,11 @@ jobs:
           node src/.agent-kit/kit.mjs flow new maintenance "Entrega automatica do commit $SHA"
           node src/.agent-kit/kit.mjs flow move "$GITHUB_WORKSPACE/worktree"
 
+      - name: Identidade do git
+        run: |
+          git -C src config user.name "github-actions[bot]"
+          git -C src config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
       - name: Cherry-pick dos commits na worktree
         if: steps.alvo.outputs.ja != 'true'
         env:
