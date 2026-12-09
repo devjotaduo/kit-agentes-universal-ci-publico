@@ -1,0 +1,194 @@
+# Entrega automatica de um commit da origem, pelo espelho publico.
+#
+# A origem (jotaduo2-eng/kit-agentes-universal) e privada e nao tem GitHub Actions: o CI dela roda
+# no espelho publico (decisao 0018). Este workflow e o outro lado do espelho: ele faz a entrega que
+# o Kit prescreve - worktree na base, flow move da tarefa, cherry-pick dos commits e publicacao - e
+# para no pull request, porque a main da origem e protegida: o merge continua esperando a revisao de
+# outra conta e o check "ci-publico", publicado pelo App kit-agentes-ci.
+#
+# A leitura da origem usa o token curto do GitHub App kit-agentes-ci (contents: read), o mesmo do
+# ci.yml. A escrita - o push da branch integrada e a abertura do pull request - usa o segredo
+# ORIGIN_TOKEN do espelho, que precisa de escrita na branch base e de permissao de pull request na
+# origem. O token do App nao entra no ambiente dos passos que executam o codigo da origem.
+name: entrega
+run-name: entrega ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Commit da origem a integrar.'
+        required: true
+        type: string
+      ref:
+        description: 'Branch base da integracao.'
+        required: false
+        default: main
+        type: string
+      pronto:
+        description: 'Tira o rascunho e liga o merge automatico; a protecao da branch continua valendo.'
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: entrega
+  cancel-in-progress: false
+
+env:
+  SOURCE_OWNER: jotaduo2-eng
+  SOURCE_REPO: kit-agentes-universal
+  APP_ID: 5895369
+
+jobs:
+  integrar:
+    name: Worktree, flow move, cherry-pick e publicacao
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # A chave do App vive no ambiente "ci" do espelho.
+    environment: ci
+    steps:
+      - name: Conferir o commit informado
+        env:
+          SHA: ${{ inputs.sha }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha invalido: $SHA"; exit 1; }
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::ref invalida: $REF"; exit 1; }
+
+      - name: Token do App (leitura da origem)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          app-id: ${{ env.APP_ID }}
+          private-key: ${{ secrets.KIT_CI_PRIVATE_KEY }}
+          owner: ${{ env.SOURCE_OWNER }}
+          repositories: ${{ env.SOURCE_REPO }}
+          permission-contents: read
+
+      - name: Baixar a origem
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.SOURCE_OWNER }}/${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.ref }}
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+          path: src
+
+      - name: Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Achar o commit e a base
+        id: alvo
+        env:
+          SHA: ${{ inputs.sha }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          git -C src fetch --no-tags origin "+refs/heads/$REF:refs/remotes/origin/$REF"
+          if ! git -C src cat-file -e "$SHA^{commit}" 2>/dev/null; then
+            git -C src fetch --no-tags origin "$SHA" || true
+          fi
+          git -C src cat-file -e "$SHA^{commit}" 2>/dev/null || { echo "::error::o commit $SHA nao esta na origem"; exit 1; }
+          base="$(git -C src merge-base "origin/$REF" "$SHA")"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          git -C src log --oneline "$base..$SHA" | tee "$RUNNER_TEMP/commits.txt"
+          if git -C src merge-base --is-ancestor "$SHA" "origin/$REF"; then
+            echo "ja=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ja=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Worktree na base
+        id: worktree
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          git -C src worktree add --detach "$GITHUB_WORKSPACE/worktree" "origin/$REF"
+          echo "path=$GITHUB_WORKSPACE/worktree" >> "$GITHUB_OUTPUT"
+
+      - name: Flow move da tarefa para a worktree
+        env:
+          SHA: ${{ steps.alvo.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # O estado do fluxo nao viaja no Git (.agent-flow/ e ignorado): o job abre a tarefa na base
+          # e a transfere para a worktree, como o caminho manual faz.
+          node src/.agent-kit/kit.mjs flow new maintenance "Entrega automatica do commit $SHA"
+          node src/.agent-kit/kit.mjs flow move "$GITHUB_WORKSPACE/worktree"
+
+      - name: Cherry-pick dos commits na worktree
+        if: steps.alvo.outputs.ja != 'true'
+        env:
+          SHA: ${{ steps.alvo.outputs.sha }}
+          BASE: ${{ steps.alvo.outputs.base }}
+        run: |
+          set -euo pipefail
+          git -C "$GITHUB_WORKSPACE/worktree" cherry-pick "$BASE..$SHA"
+          git -C "$GITHUB_WORKSPACE/worktree" log --oneline -5
+
+      - name: Publicar a branch integrada
+        id: publicar
+        if: steps.alvo.outputs.ja != 'true'
+        env:
+          ORIGIN_TOKEN: ${{ secrets.ORIGIN_TOKEN }}
+          SHA: ${{ steps.alvo.outputs.sha }}
+        run: |
+          set -euo pipefail
+          branch="entrega/${SHA:0:12}"
+          git -C "$GITHUB_WORKSPACE/worktree" push "https://x-access-token:${ORIGIN_TOKEN}@github.com/${SOURCE_OWNER}/${SOURCE_REPO}.git" "HEAD:refs/heads/$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Abrir o pull request
+        id: pr
+        if: steps.publicar.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ secrets.ORIGIN_TOKEN }}
+          BRANCH: ${{ steps.publicar.outputs.branch }}
+          REF: ${{ inputs.ref }}
+          SHA: ${{ steps.alvo.outputs.sha }}
+          PRONTO: ${{ inputs.pronto }}
+        run: |
+          set -euo pipefail
+          numero="$(gh pr list --repo "$SOURCE_OWNER/$SOURCE_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$numero" ]; then
+            {
+              echo "Entrega automatica do commit $SHA, feita pelo espelho publico (workflow entrega.yml)."
+              echo
+              echo "Commits integrados:"
+              echo
+              sed 's/^/- /' "$RUNNER_TEMP/commits.txt"
+            } > "$RUNNER_TEMP/pr.md"
+            gh pr create --repo "$SOURCE_OWNER/$SOURCE_REPO" --base "$REF" --head "$BRANCH" --title "Entrega automatica: $SHA" --body-file "$RUNNER_TEMP/pr.md" --draft
+            numero="$(gh pr list --repo "$SOURCE_OWNER/$SOURCE_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')"
+          fi
+          echo "numero=$numero" >> "$GITHUB_OUTPUT"
+          if [ "$PRONTO" = "true" ]; then
+            gh pr ready "$numero" --repo "$SOURCE_OWNER/$SOURCE_REPO" || true
+            gh pr merge "$numero" --repo "$SOURCE_OWNER/$SOURCE_REPO" --auto --squash || echo "::notice::o merge automatico nao foi ligado: a protecao da branch ainda nao autoriza"
+          fi
+
+      - name: Resumo
+        if: always()
+        env:
+          SHA: ${{ steps.alvo.outputs.sha }}
+          BASE: ${{ steps.alvo.outputs.base }}
+          BRANCH: ${{ steps.publicar.outputs.branch }}
+          NUMERO: ${{ steps.pr.outputs.numero }}
+        run: |
+          {
+            echo "### Entrega automatica"
+            echo
+            echo "- base: origin/${{ inputs.ref }}"
+            echo "- commit: $SHA"
+            echo "- intervalo: $BASE..$SHA"
+            echo "- branch integrada: $BRANCH"
+            echo "- pull request: #$NUMERO"
+          } >> "$GITHUB_STEP_SUMMARY"
