@@ -5,7 +5,8 @@
 # A chave do App só existe nos jobs "start", "fetch" e "report", que não executam nada do commit. Os jobs que executam
 # o código ("test", "test-windows", "desafio", "simulacoes" e "ai-rulez") recebem os arquivos por artefato e não referenciam nenhum
 # segredo: um teste malicioso não tem chave nem token para ler da memória do runner.
-# Este repositório é privado: o artefato fica aqui, com retenção de um dia, e não é publicado em espelho nenhum.
+# Este repositório é público: o Actions dele não consome minutos pagos da conta. Em troca, o artefato do
+# código testado fica visível aqui enquanto o CI roda; o job que publica o veredito o apaga no fim do run.
 # O job de teste roda no Linux e fecha o check "ci-publico". A perna do Windows tem o proprio check
 # ("ci-windows"), que publica o veredito dela sem segurar o merge.
 name: ci
@@ -386,6 +387,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: ci
+    # O executor e publico: o job que fecha o check do Windows e o ultimo a rodar, e apaga o
+    # artefato do codigo testado, que ate aqui ficava visivel para qualquer conta do GitHub.
+    permissions:
+      actions: write
     steps:
       - name: Conferir o commit informado
         env:
@@ -432,3 +437,14 @@ jobs:
             sleep 10
           done
           echo "ci-windows: $conclusion em $SHA"
+
+      - name: Apagar o artefato do codigo testado
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq ".artifacts[].id")
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > /dev/null || echo "artefato $id nao apagado"
+          done
+          echo "artefatos apagados: $(echo $ids | wc -w)"
