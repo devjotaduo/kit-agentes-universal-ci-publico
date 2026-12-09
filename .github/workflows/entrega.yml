@@ -176,6 +176,9 @@ jobs:
           set -euo pipefail
           numero="$(gh pr list --repo "$SOURCE_OWNER/$SOURCE_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [ -z "$numero" ]; then
+            # O titulo segue a convencao de commits do repositorio: e o assunto do commit integrado.
+            titulo="$(git -C "$GITHUB_WORKSPACE/worktree" log --format=%s -1)"
+            [ -n "$titulo" ] || titulo="chore(entrega): entrega automatica do commit $SHA"
             {
               echo "Entrega automatica do commit $SHA, feita pelo espelho publico (workflow entrega.yml)."
               echo
@@ -183,7 +186,7 @@ jobs:
               echo
               sed 's/^/- /' "$RUNNER_TEMP/commits.txt"
             } > "$RUNNER_TEMP/pr.md"
-            gh pr create --repo "$SOURCE_OWNER/$SOURCE_REPO" --base "$REF" --head "$BRANCH" --title "Entrega automatica: $SHA" --body-file "$RUNNER_TEMP/pr.md" --draft
+            gh pr create --repo "$SOURCE_OWNER/$SOURCE_REPO" --base "$REF" --head "$BRANCH" --title "$titulo" --body-file "$RUNNER_TEMP/pr.md" --draft
             numero="$(gh pr list --repo "$SOURCE_OWNER/$SOURCE_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')"
           fi
           echo "numero=$numero" >> "$GITHUB_OUTPUT"
