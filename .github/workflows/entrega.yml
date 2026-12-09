@@ -147,6 +147,11 @@ jobs:
           SHA: ${{ steps.alvo.outputs.sha }}
         run: |
           set -euo pipefail
+          # O checkout deixou no config a autorizacao do App, que e so de leitura: ela manda no
+          # push e a recusa com 403. A branch e publicada com o token do segredo, e o App sai.
+          git -C src config --unset-all http.https://github.com/.extraheader || true
+          ORIGIN_TOKEN="$(printf '%s' "$ORIGIN_TOKEN" | tr -d '\r\n')"
+          echo "token do segredo com $(printf '%s' "$ORIGIN_TOKEN" | wc -c) caracteres"
           branch="entrega/${SHA:0:12}"
           git -C "$GITHUB_WORKSPACE/worktree" push "https://x-access-token:${ORIGIN_TOKEN}@github.com/${SOURCE_OWNER}/${SOURCE_REPO}.git" "HEAD:refs/heads/$branch"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
