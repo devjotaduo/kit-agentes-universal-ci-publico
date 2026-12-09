@@ -153,7 +153,14 @@ jobs:
           ORIGIN_TOKEN="$(printf '%s' "$ORIGIN_TOKEN" | tr -d '\r\n' | sed 's/^\xEF\xBB\xBF//')"
           echo "token do segredo com $(printf '%s' "$ORIGIN_TOKEN" | wc -c) caracteres"
           branch="entrega/${SHA:0:12}"
-          git -C "$GITHUB_WORKSPACE/worktree" push "https://x-access-token:${ORIGIN_TOKEN}@github.com/${SOURCE_OWNER}/${SOURCE_REPO}.git" "HEAD:refs/heads/$branch"
+          url="https://x-access-token:${ORIGIN_TOKEN}@github.com/${SOURCE_OWNER}/${SOURCE_REPO}.git"
+          # O cherry-pick refaz o commit a cada execucao, entao o push do mesmo sha seria rejeitado
+          # como non-fast-forward. Quando a branch ja existe, o workflow a reaproveita.
+          if git ls-remote --exit-code --heads "$url" "refs/heads/$branch" >/dev/null 2>&1; then
+            echo "a branch $branch ja existe na origem: o push e pulado e o pull request e reaproveitado"
+          else
+            git -C "$GITHUB_WORKSPACE/worktree" push "$url" "HEAD:refs/heads/$branch"
+          fi
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Abrir o pull request
