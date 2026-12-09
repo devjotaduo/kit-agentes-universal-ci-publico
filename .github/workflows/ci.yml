@@ -151,7 +151,7 @@ jobs:
             /*.test.mjs
             # simulacoes*.test.mjs rodam só no job "simulacoes" (isolado.sh e Concord real).
             /simulacoes/
-            # O material do desafio entra no artefato: o executor é privado e o material já vive no repositório de origem.
+            # O material do desafio entra no artefato: o material já vive no repositório de origem, e o windows-report apaga o artefato quando a perna do Windows fecha o check.
             /desafios/
             # A copia instalada da raiz: o guard (copia-instalada.test.mjs) compara template/ com ela.
             # Os sete documentos que o instalador entrega em docs/ vem nominalmente; os internos do repo nao entram.
@@ -244,7 +244,7 @@ jobs:
           ls *.test.mjs > /dev/null
           rm -f simulacoes*.test.mjs desafio-*.test.mjs && node --test # o desafio roda no job "desafio", com o material dele no artefato
 
-  # A validação do aparelho do desafio Concord x Kit: o material do desafio entra no artefato, porque o executor é privado.
+  # A validação do aparelho do desafio Concord x Kit: o material do desafio entra no artefato, que o windows-report apaga quando a perna do Windows fecha o check.
   desafio:
     needs: fetch
     runs-on: ubuntu-latest
