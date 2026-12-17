@@ -10,9 +10,13 @@
 # Gerado por node .agent-kit/kit.mjs ci-espelho.
 name: vigia
 run-name: vigia
+# O agendamento foi desligado em 17/12/2026 (decisao 0019): o gate do CI
+# migrou para o repositorio privado, executado no runner do brendo. O workflow
+# agendado neste espelho nao testava mais nada e a cada 10 minutos falhava
+# antes dos steps, porque a conta deste espelho esta bloqueada por billing:
+# "The job was not started because your account is locked due to a billing issue.".
+# O disparo manual continua disponivel para quem precisar rodar o espelho.
 on:
-  schedule:
-    - cron: "*/10 * * * *"
   workflow_dispatch: {}
 permissions:
   actions: write
